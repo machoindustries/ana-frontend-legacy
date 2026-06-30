@@ -1,0 +1,222 @@
+import BaseComponent from 'components/base-component';
+import $ from 'jquery';
+import 'magnific-popup';
+import lightboxUtils from 'modules/lightbox-utils';
+import jitRequire from 'modules/jit-require';
+import LoadingSpinner from 'modules/loading-spinner';
+import globalEmitter from 'modules/global-emitter';
+import Utils from 'modules/utils';
+import GTMHelper from 'modules/gtm-helper';
+
+class AddUpdateCertificationComponent extends BaseComponent {
+    constructor(instanceType, lightboxSrcName) {
+        super();
+
+        this.defaultOptions = {
+            instanceType: instanceType,
+            instanceTypes: {
+                add: 'add',
+                edit: 'edit',
+            },
+            endpointUrls: {
+                addUpdate: `${window.location.origin}/PersonalDevelopment/addupdatecertification/`,
+            },
+            selectors: {
+                form: 'form',
+                lightboxHeading: '[data-lightbox-heading]',
+                lineInputs: {
+                    certificationId: '[data-certification-input-id]',
+                    certificationName: '[data-certification-input-name]',
+                    dateStarted: '[data-certification-input-date-started]',
+                    status: '[data-certification-input-status]',
+                },
+            },
+            modalInnerClass: 'e-modal__content',
+            lightboxSrcName: lightboxSrcName,
+            lightboxHeadingText: { // NB - key names must match instanceTypes
+                add: 'Add a certification',
+                edit: 'Update a certification',
+            },
+            clientServerKeyMappings: {
+                certificationId: 'CertificationId',
+                certificationName: 'CertificationName',
+                dateStarted: 'DateStarted',
+                status: 'Status',
+                nextStepsUrl: 'NextStepsUrl',
+            },
+        };
+
+        if (!this.defaultOptions.instanceTypes.hasOwnProperty(instanceType)) {
+            console.log(`ERROR: add-update-certification-component.js : unrecognized instanceType "${instanceType}" supplied. This instance will not function correctly.`);
+        }
+    }
+
+    initChildren() {
+        this.guid = Utils.generateGUID();
+
+        this.lightboxSrcHtml = lightboxUtils.getLightboxSources();
+        this.data = {};
+        this.lightboxHeadingText = this.options.lightboxHeadingText[this.options.instanceType];
+
+        this.loadingSpinner = new LoadingSpinner();
+
+        this.gtmHelper = new GTMHelper();
+        this.gtmHelper.init(this.$el);
+    }
+
+    addListeners() {
+        this.$el.on('click', this._triggerClick.bind(this)); // NB - root element needs to be the button clicked to trigger the action
+    }
+
+    _triggerClick(e) {
+        e.preventDefault();
+
+        this._openModal();
+    }
+
+    _openModal() {
+        const self = this;
+
+        $.magnificPopup.instance.close();
+
+        this.$el.magnificPopup({
+            items: {
+                src: lightboxUtils.getLightboxMarkupForContent(this.lightboxSrcHtml[this.options.lightboxSrcName]),
+                type: 'inline',
+            },
+            callbacks: {
+                open: function() {
+                    setTimeout(() => {
+                        self.$el.off('click.magnificPopup');
+
+                        self._onModalOpened($(this.content[0]));
+                    }, 0);
+                },
+            },
+        }).magnificPopup('open');
+    }
+
+    _onModalOpened($modalContent) {
+        const $modalContentInner = $modalContent.find(`.${this.options.modalInnerClass}`);
+
+        lightboxUtils.bindOpenModalButtons();
+
+        switch (this.options.instanceType) {
+        case this.options.instanceTypes.add:
+
+            this._populateAdd($modalContentInner);
+
+            break;
+
+        case this.options.instanceTypes.edit:
+
+            this._populateEdit($modalContentInner);
+
+            break;
+
+        default:
+            break;
+        }
+
+        jitRequire($modalContentInner[0]);
+
+        $modalContentInner.find(this.options.selectors.form).on('validsubmit', (e) => {
+            this._addUpdateAction(e, $modalContent, $modalContentInner);
+        });
+    }
+
+    _populateAdd($modalContentInner) {
+        $modalContentInner.find(this.options.selectors.lightboxHeading).text(this.lightboxHeadingText);
+    }
+
+    _populateEdit($modalContentInner) {
+        $modalContentInner.find(this.options.selectors.lightboxHeading).text(this.lightboxHeadingText);
+
+        const keys = Object.keys(this.options.selectors.lineInputs);
+
+        for (let k = 0; k < keys.length; k++) {
+            const key = keys[k];
+
+            $modalContentInner.find(this.options.selectors.lineInputs[key]).val(this.data[key]);
+        }
+    }
+
+    _addUpdateAction(e, $modalContent, $modalContentInner) {
+        e.preventDefault();
+
+        const model = {};
+
+        for (const key in this.options.clientServerKeyMappings) {
+            if (this.options.clientServerKeyMappings.hasOwnProperty(key)) {
+                model[this.options.clientServerKeyMappings[key]] = $modalContentInner.find(this.options.selectors.lineInputs[key]).val();
+            }
+        }
+
+        if (model[this.options.clientServerKeyMappings.certificationId].length === 0) {
+            model[this.options.clientServerKeyMappings.certificationId] = '0';
+        }
+
+        this.gtmHelper.customUserData();
+
+        if (model[this.options.clientServerKeyMappings.certificationId] === '0') {
+            globalEmitter.emit('gtm.site-accountpdcertadd');
+        } else {
+            globalEmitter.emit('gtm.site-accountpdcertupdate');
+        }
+
+        const self = this;
+
+        this.loadingSpinner.request(`${this.guid}-_addUpdateAction`);
+
+        $.ajax({
+            method: 'POST',
+            url: `${this.options.endpointUrls.addUpdate}`,
+            data: {
+                certificationModel: model,
+            },
+            success: (data) => {
+                $.magnificPopup.instance.close();
+
+                this.loadingSpinner.release(`${this.guid}-_addUpdateAction`);
+
+                globalEmitter.emit('addupdatecertification:dataupdated', self);
+            },
+            error: (jqxhr, status, err) => {
+                this.loadingSpinner.release(`${this.guid}-_addUpdateAction`);
+
+                let responseStatus = '(no response JSON found; cannot display error details)';
+
+                if (jqxhr.hasOwnProperty('responseJSON')) {
+                    responseStatus = jqxhr.responseJSON.Status;
+                }
+
+                $.magnificPopup.instance.close();
+
+                this.$el.magnificPopup({
+                    items: {
+                        src: lightboxUtils.getErrorContent('certification', 'add/update', `${status} ${responseStatus}`, err),
+                        type: 'inline',
+                    },
+                    callbacks: {
+                        open: function() {
+                            setTimeout(() => {
+                                self.$el.off('click.magnificPopup');
+
+                                lightboxUtils.bindOpenModalButtons();
+                            }, 0);
+                        },
+                    },
+                    mainClass: this.options.modalAdditionalClass,
+                }).magnificPopup('open');
+            },
+        });
+    }
+
+    setData(data) {
+        this.data = data;
+    }
+}
+
+export default (instanceType, lightboxSrcName) => {
+    return new AddUpdateCertificationComponent(instanceType, lightboxSrcName);
+};
